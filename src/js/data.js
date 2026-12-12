@@ -81,10 +81,16 @@ export const AGENT_CAPS = [
   ["catalyst_graph_build", "Build a graphify graph for any project. Structural, no LLM, no token cost."],
   ["catalyst_source_search", "Regex across the source with context, once the graph says where to look."],
   ["catalyst_source_read", "Read a file, or just the part around one symbol."],
+  ["catalyst_resolve_import", "The import line for a class, from the project's own classpath."],
+  ["catalyst_class_api", "Exactly what can be called on a class, read from the compiled jar."],
+  ["catalyst_compile_check", "Compile a file against the project without writing anything, with a fix for each unknown name."],
   ["catalyst_projects", "Your imported projects: where they are, and whether writing is allowed."],
   ["catalyst_project_files", "List a project's source files without walking the disk."],
   ["catalyst_write_file", "Write a file — only inside a project you have switched writing on for."],
   ["catalyst_edit_file", "Replace exact text in a file, refusing anything ambiguous."],
+  ["catalyst_board_projects", "Team 5805's project board: IDs, status, open tasks and documents."],
+  ["catalyst_board_update", "Report progress on a team project; it reaches the board on its next sync."],
+  ["catalyst_board_new_project", "Propose a new team project; the board gives it the next element ID."],
 ];
 
 export const CHANGELOG = [

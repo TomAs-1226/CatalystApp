@@ -55,6 +55,55 @@ A multi-word query must match every term to count as a hit, and pages that use t
 together rank above pages that merely contain all of them. An OR-ed query reported 26 of 30 pages,
 which is the same as reporting nothing.
 
+`catalyst_docs_read` and `catalyst_docs_search` also check the Java examples in what they return
+against the classpath, and end with an `EXAMPLE CHECK` note. An example is a fragment (it uses
+`elevator` without declaring it), so it is not compiled as it stands: every `Type.method(...)` and
+`new Type(...)` whose type is a Catalyst or WPILib class must name something that exists, and a
+block that is a whole file is compiled for real. The check is skipped, silently, when there is no
+JDK or no classpath, and it is done once per page per server run.
+
+**The compiler** — three tools that answer from the project's jars, so they cannot disagree with
+the build. They exist because of what agents actually get wrong, in this order: the import of a class
+that exists, a member that does not, and a documentation example that is wrong.
+
+| | |
+|---|---|
+| `catalyst_resolve_import` | The import line for one or more class names. Marks nested classes, classes that are not public, Commands v2 classes (still on a 2027 classpath, never the right one), and 2026 names with their replacement |
+| `catalyst_class_api` | A class's public API as compiled: constructors, static factories, methods with full signatures, fields, enum constants, nested types, whether `builder()` exists, what is deprecated and what replaced it. Works for WPILib and vendor classes too. `filter:` narrows a large class |
+| `catalyst_compile_check` | Compiles source (given as text, or a file's path) in memory and reports `OK` or the errors, capped at 12, each with the fix: the right import, the closest real members, the forms of an overload that exist, the 2027 name |
+
+All three take an optional `project:`. **They need a JDK** (17 or newer; the WPILib installer ships
+one). The newest JDK found is used, from `CATALYST_MCP_JDK`, `JAVA_HOME`, the WPILib install, the
+usual vendor folders and Gradle's toolchains.
+
+Where the classpath comes from, in order:
+
+1. `CATALYST_MCP_CLASSPATH` (and `CATALYST_MCP_SOURCEPATH`), when set. For tests, and for scoring a
+   set of files offline against one fixed classpath.
+2. A cache in the app's data folder (`mcp-cache/`), while `build.gradle`, `settings.gradle`,
+   `gradle.properties` and `vendordeps/` are unchanged.
+3. **Gradle itself**, for a registered project: `gradlew --offline -q -I classpath.init.gradle
+   catalystMcpClasspath`. This is the real compile classpath and the only source that is exactly
+   right. It runs the project's build scripts, which is why it is only ever done for a project the
+   user registered. The first call for a project takes a few seconds; it is cached after that.
+4. A scan of the WPILib install and the Gradle and Maven caches for what the vendordeps name. With
+   no project, that is the WPILib install's own vendordeps plus the Catalyst version this build's
+   documentation describes. Every reply ends with a `Classpath:` line saying which of these it used.
+
+How it runs: `java.js` starts one JVM on first use (`java CatalystJava.java`, straight from source,
+so there is still nothing to build) and keeps it warm. The first call pays for the JVM and the
+index, about two seconds; after that a compile check is 100 to 200 ms. Classes are loaded for
+reflection without being initialised, so no static block in a robot library runs and nothing touches
+the HAL. Compiled output goes to a sink that discards it: nothing is written into the project.
+
+Two things to know about the answers:
+
+- When a class cannot be fully read (a dependency missing from the classpath, or a `build/classes`
+  older than the jars beside it), `catalyst_class_api` starts with `INCOMPLETE` and the example check
+  ignores that class. A member missing from an incomplete list is not evidence that it does not exist.
+- The JDK used is the newest on the machine, which may be newer than the project's. A file that uses
+  a language feature the project's own JDK lacks would pass here and fail in the build.
+
 **Knowledge graph** — every one takes an optional `graph:` argument: a project root, a
 `graphify-out` directory, a path to a `graph.json`, or `"bundled"` (the default) for the shipped
 Catalyst graph.
@@ -83,6 +132,22 @@ Catalyst graph.
 |---|---|
 | `catalyst_source_search` | Regex with context, skipping build output and binaries |
 | `catalyst_source_read` | A file, or just the part around one symbol |
+
+**Team board** (`board.js`) — team 5805's projects live on a shared claude.ai page, "5805 Periodic",
+each with an element ID (`5805-Fe26`, codename IRON; its documents are `5805-Fe26-D03`).
+
+| | |
+|---|---|
+| `catalyst_board_projects` | The project list as the page last sent it, or one project's open tasks and documents |
+| `catalyst_board_update` | Queue a progress report: a note, and optionally status, health, progress, tasks, a document |
+| `catalyst_board_new_project` | Queue a new project; the page assigns its ID |
+| `catalyst_board_sync` | For the page only: takes its project list and acks, returns what is queued |
+
+Nothing here can write to the page's store, so updates queue in the app's data folder
+(`board/outbox.jsonl`, append-only so two agents never lose each other's lines). When the owner
+opens the page in the Claude app, the page calls `catalyst_board_sync` through this server, applies
+what is queued, and leaves the project list in `board/board.json` for the next agent. These files
+are not project source, so the per-project write switch does not apply to them.
 
 The intended order is projects, docs, graph, source - and the server says so at connect time, in
 MCP's `instructions` field, because that is the only place to tell an agent anything before it has

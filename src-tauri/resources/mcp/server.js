@@ -21,7 +21,7 @@ const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
-const SERVER_VERSION = "2.3.1";
+const SERVER_VERSION = "2.5.0";
 
 /**
  * What a client is told about this server at connect time.
@@ -46,12 +46,25 @@ const INSTRUCTIONS = [
   "     Ask the graph before reading source; it is far cheaper than grepping a repository.",
   "  4. catalyst_source_search / catalyst_source_read  - the truth, when the docs are not enough.",
   "",
+  "Writing Java - do these three every time; they are what makes the file compile:",
+  "  a. catalyst_class_api  - before you call anything on a class, read what it really has. Never",
+  "     assume a builder(), a setter or a method name: most compile failures are invented members.",
+  "  b. catalyst_resolve_import  - get every import from the classpath instead of guessing the",
+  "     package. Commands v2 (org.wpilib.command2) is still on the classpath and is never the one.",
+  "  c. catalyst_compile_check  - compile every file before you hand it back, and fix what it",
+  "     reports. It answers in well under a second and suggests the fix for each unknown name.",
+  "A documentation example can be wrong; when catalyst_docs_read marks one, trust the class API.",
+  "",
   "When catalyst_projects reports a pre-release, a locally-built or a modified install, the",
   "project's own sources outrank both the documentation and any released version's notes.",
   "",
   "Writing: reading is always allowed; writing needs the user to have switched it on for that",
   "project in the Catalyst app, and is refused outside a registered project and inside .git, build,",
   "target, node_modules, .gradle and graphify-out. Do not ask the server to relax this - ask the user.",
+  "",
+  "Team board: team 5805's projects live on a shared board, each with an ID like 5805-Fe26. When you",
+  "finish a meaningful piece of work on a 5805 project, find it with catalyst_board_projects and report",
+  "it with catalyst_board_update (what changed, plus status, tasks or a document if they changed).",
 ].join(String.fromCharCode(10));
 const DATA = path.join(__dirname, "data");
 const motors = JSON.parse(fs.readFileSync(path.join(DATA, "motors.json"), "utf8")).motors;
@@ -742,9 +755,10 @@ const TOOLS = {
           + (bits.length ? bits.map((b) => "    " + b.replace(/\n/g, "\n    ")).join("\n    ---\n") : "    (title/heading match)");
       });
       const how = strict || terms.length < 2 ? "" : " (no page carries every term, so these match on any of them)";
-      return text(`FrcCatalyst ${d.libraryVersion} documentation - ${scored.length} page(s) match "${query}"${how}:\n\n`
+      return withPageMarks(text(`FrcCatalyst ${d.libraryVersion} documentation - ${scored.length} page(s) match "${query}"${how}:\n\n`
         + body.join("\n\n")
-        + `\n\nShowing ${shown.length} of ${scored.length}. Read a whole page with catalyst_docs_read.`);
+        + `\n\nShowing ${shown.length} of ${scored.length}. Read a whole page with catalyst_docs_read.`),
+        shown.map((s) => s.page));
     },
   },
 
@@ -772,7 +786,7 @@ const TOOLS = {
         return errText(`No page matching "${page}". Try catalyst_docs_search, or omit the page to list them.`);
       }
       if (!section) {
-        return text(`# ${hit.title}   (${hit.path})\n\n${hit.body}`);
+        return withExampleCheck(text(`# ${hit.title}   (${hit.path})\n\n${hit.body}`), hit.body);
       }
       const sq = norm(section);
       const lines = hit.body.split("\n");
@@ -787,7 +801,8 @@ const TOOLS = {
         const m = lines[i].match(/^(#{2,4})\s/);
         if (m && m[1].length <= level) { end = i; break; }
       }
-      return text(`# ${hit.title} > ${section}   (${hit.path})\n\n${lines.slice(start, end).join("\n").trim()}`);
+      const part = lines.slice(start, end).join("\n").trim();
+      return withExampleCheck(text(`# ${hit.title} > ${section}   (${hit.path})\n\n${part}`), part);
     },
   },
 
@@ -1061,12 +1076,77 @@ const TOOLS = {
   },
 };
 
+// ---------- team board ----------
+// The 5805 board's tools live in board.js; they write only to the app's own data folder (board/),
+// never to a project, so the per-project write switch above does not gate them.
+let clientName = "";
+Object.assign(TOOLS, require("./board.js")({ appDataDir, text, errText, clientName: () => clientName }));
+
+// ---------- the compiler-backed tools ----------
+// catalyst_resolve_import, catalyst_class_api and catalyst_compile_check live in java.js. They are
+// the only tools that start a process (one warm JVM) and the only asynchronous ones.
+const java = require("./java.js")({
+  appDataDir, text, errText, projects, findProject, log,
+  // With no project to ask, prefer the Catalyst this build's documentation describes.
+  preferredVersions: () => [docs().libraryVersion],
+});
+Object.assign(TOOLS, java.tools);
+
+/**
+ * Append what the classpath says about the Java examples in a piece of documentation.
+ *
+ * Agents copy examples literally, so an example that names a method which does not exist teaches
+ * the same mistake to every one of them. This never fails the read: with no JDK or no classpath,
+ * or when the check takes too long, the documentation comes back as it is.
+ */
+async function withExampleCheck(result, markdown) {
+  if (!markdown || !/```java/.test(markdown) || process.env.CATALYST_MCP_NO_EXAMPLE_CHECK) return result;
+  try {
+    const findings = await Promise.race([
+      java.checkDocCode(markdown),
+      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
+    ]);
+    if (!findings) return result;
+    const note = findings.length
+      ? "\n\n---\nEXAMPLE CHECK: " + findings.length + " thing" + (findings.length === 1 ? "" : "s")
+        + " in the Java examples above " + (findings.length === 1 ? "does" : "do")
+        + " not match the classpath. Do not copy these; read catalyst_class_api instead:\n"
+        + findings.slice(0, 15).map((f) => "  - " + f.text).join("\n")
+      : "\n\n---\nEXAMPLE CHECK: every Type.method(...) call and constructor in the Java examples above exists on the "
+        + "classpath. Examples are fragments, so this is not a full compile: run catalyst_compile_check on what you write.";
+    result.content[0].text += note;
+  } catch { /* no JDK, no classpath: the documentation is still the documentation */ }
+  return result;
+}
+
+/** The same check for a search result: which of the pages it lists carry an example that is wrong. */
+async function withPageMarks(result, pages) {
+  if (process.env.CATALYST_MCP_NO_EXAMPLE_CHECK) return result;
+  const withJava = pages.filter((p) => /```java/.test(p.body));
+  if (!withJava.length) return result;
+  try {
+    const all = await Promise.race([
+      Promise.all(withJava.map((p) => java.checkDocCode(p.body).then((f) => ({ page: p, findings: f })))),
+      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
+    ]);
+    if (!all) return result;
+    const bad = all.filter((x) => x.findings.length);
+    if (bad.length) {
+      result.content[0].text += "\n\nEXAMPLE CHECK: these pages have Java examples that do not match the classpath:\n"
+        + bad.map((x) => `  - ${x.page.path}: ${x.findings.length} mismatch${x.findings.length === 1 ? "" : "es"}, e.g. ${x.findings[0].text}`).join("\n")
+        + "\nRead the page with catalyst_docs_read for the list, and take signatures from catalyst_class_api.";
+    }
+  } catch { /* as above */ }
+  return result;
+}
+
 // ---------- MCP / JSON-RPC over stdio ----------
 function handle(msg) {
   const { id, method, params } = msg;
   const isRequest = id !== undefined && id !== null;
   try {
     if (method === "initialize") {
+      clientName = String((params && params.clientInfo && params.clientInfo.name) || "").slice(0, 60);
       return reply(id, {
         protocolVersion: (params && params.protocolVersion) || "2024-11-05",
         capabilities: { tools: {} },
@@ -1078,19 +1158,27 @@ function handle(msg) {
     if (method === "ping") return reply(id, {});
     if (method === "tools/list") {
       return reply(id, {
-        tools: Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema })),
+        tools: Object.entries(TOOLS).map(([name, t]) => ({
+          name, description: t.description, inputSchema: t.inputSchema,
+          ...(t.annotations ? { annotations: t.annotations } : {}),
+        })),
       });
     }
     if (method === "tools/call") {
       const t = TOOLS[params && params.name];
       if (!t) return replyErr(id, -32602, `Unknown tool: ${params && params.name}`);
+      // A tool that throws - or whose promise rejects - is a failed call, not a dead server. An
+      // agent mid-task should get a message it can act on rather than a transport that has gone away.
+      const failed = (e) => reply(id, errText(String((e && e.message) || e)));
       let result;
       try {
         result = t.run(params.arguments || {});
       } catch (e) {
-        // A tool that throws is a failed call, not a dead server. An agent mid-task should get a
-        // message it can act on rather than a transport that has gone away.
-        result = errText(String((e && e.message) || e));
+        return failed(e);
+      }
+      if (result && typeof result.then === "function") {
+        result.then((r) => reply(id, r), failed);
+        return;
       }
       return reply(id, result);
     }
@@ -1118,5 +1206,7 @@ process.stdin.on("data", (chunk) => {
     handle(msg);
   }
 });
-process.stdin.on("end", () => process.exit(0));
+// Stdin closing means the client has gone. Replies still owed (a compile in flight) have nowhere
+// to go, so stop the JVM and leave.
+process.stdin.on("end", () => { java.close(); process.exit(0); });
 log(`ready — ${Object.keys(TOOLS).length} tools`);

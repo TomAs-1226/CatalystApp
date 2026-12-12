@@ -1,0 +1,21 @@
+// Used by the catalyst MCP server (java.js) to ask a project for its real compile classpath.
+// Passed with -I, so it changes nothing in the project: it adds one task that prints paths.
+allprojects { p ->
+    p.afterEvaluate {
+        if (p == p.rootProject) {
+            p.tasks.register('catalystMcpClasspath') {
+                doLast {
+                    def sets = p.extensions.findByName('sourceSets')
+                    def main = sets == null ? null : sets.findByName('main')
+                    if (main == null) {
+                        println 'CATALYST_MCP_NO_JAVA'
+                        return
+                    }
+                    main.output.classesDirs.files.each { println 'CATALYST_MCP_CP ' + it.absolutePath }
+                    main.compileClasspath.files.each { println 'CATALYST_MCP_CP ' + it.absolutePath }
+                    main.java.srcDirs.each { println 'CATALYST_MCP_SRC ' + it.absolutePath }
+                }
+            }
+        }
+    }
+}
